@@ -254,9 +254,13 @@ skip_reasons: {}
 pytest のコマンドは `backend/` で流す。検索のコマンドは、リポジトリの根で流す。
 
 - T-1: `.venv/bin/pytest -p no:cacheprovider --import-mode=importlib tests/test_i42_lock_log.py` を、実装を直す前と後に流す。
-  - 直す前は、`test_i42_tc01_…`・`test_i42_tc02_…`・`test_i42_tc09_…`・`test_i42_tc10_…` が落ちる。
-    - 前の版はロックの行を INFO で出し、終わる時刻を載せないためである。
-    - `test_i42_tc10_…` は、関数 `lock_end_for_log` がまだないため、読み込みの誤りで落ちる。
+  - T-1 は 2 段で進める。段の境目は「テストだけのコミットの後、`jig gate` で赤を確かめた」時点である。途中で止まったときは、この境目より後かで再開の位置を決める。
+  - 関数 `lock_end_for_log` の import は、`test_i42_tc10_…` の関数の中に書く。ファイルの先頭に書くと、直す前にファイル全体が読み込みで落ちるためである。
+  - 直す前は、次のテストが次の理由で落ちる。
+    - `test_i42_tc01_…`・`test_i42_tc02_…`: ロックの行の `levelname` が INFO で、行に「終わる時刻=」がない。
+    - `test_i42_tc09_…`: ロック中の行に「終わる時刻=」がない。
+    - `test_i42_tc10_…`(どの場合も): 関数 `lock_end_for_log` がないため、関数の中の import が `ImportError` になる。
+    - 型の検査を流す `tests/test_i38_tc19_checks.py` も、同じ import を見つけられずに落ちる。
   - 直す前も、`test_i42_tc03_…`(4 つの場合)・`test_i42_tc05_…`・`test_i42_tc08_…` は通る。前の版でも満たす振る舞いのためである。
   - 直した後は、同じコマンドですべて通る。
   - 続けて `.jigwork-test.json` のテストがすべて通る。型の検査と lint は `tests/test_i38_tc19_checks.py` が流す。
@@ -295,6 +299,9 @@ E2E のテストのコードは書かない。画面と API の流れは変え�
   - ロックの終わる時刻ちょうどに、正しいパスワードでログインできる。「ロック中のログインを拒んだ」を含む行は出ない。
 - TC-09 〔AC-02〕 DB が UTC 以外の時差で時刻を返すときのロック中の行。integration。`test_i42_tc09_while_locked_line_is_utc_when_db_timezone_differs`。
   - テストのデータベースに `ALTER DATABASE … SET timezone = 'Asia/Tokyo'` を掛けてから、アプリを作る(設計のレビューの反証の推奨)。
+    - テストのデータベースはテストごとに作って消す(`tests/conftest.py` の `postgres_database`)。このため、掛けた時差はほかのテストに残らず、戻す手順は要らない。
+    - 時差は、掛けた後に開く接続にだけ効く。アプリは掛けた後に作る。
+    - テストの中で、アプリの接続で `SELECT locked_until` を読み、`+09:00` で返ることを先に確かめる。時差が効いていないままテストが通ることを防ぐためである。
   - TC-01 と同じ時計でロックし、ロック中に 1 回試みる。
   - ロック中の行は `終わる時刻=2026-12-02T01:30:01+00:00` を含み、`+09:00` を含まない。
 - TC-10 〔AC-01・AC-02〕 終わる時刻を書く関数。unit。`test_i42_tc10_lock_end_for_log`。parametrize で場合を流す。
