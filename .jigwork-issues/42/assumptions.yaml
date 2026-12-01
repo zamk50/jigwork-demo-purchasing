@@ -66,3 +66,15 @@ items:
     confidence: blue
     asked_as: worker
     refs: [FR-025, FR-026]
+  - id: A-12
+    text: 秒より細かい部分がない終わる時刻は、1 秒足さずにそのまま書くとした。切り上げの意味どおりで、依頼元には別に聞いていない(決定 D-03。設計のレビューの推奨)
+    kind: decision
+    confidence: blue
+    asked_as: requester
+    refs: [FR-025, FR-026]
+  - id: A-13
+    text: ロックした・ロック中の結果は、空を許さない時刻を持つ別々の型にし、時刻を書く関数は時差のない時刻を例外にするとした(決定 D-01・D-03。設計のレビューの反証)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
