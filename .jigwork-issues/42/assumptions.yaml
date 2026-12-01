@@ -19,7 +19,7 @@ items:
     asked_as: worker
     refs: [FR-026]
   - id: A-4
-    text: "運用の担当は、決まった語の文字列の検索でロックの行を見つける(仮定のまま)。済み: 依頼元に確かめ、監視の道具で集計すると分かった(質問 Q-09)"
+    text: "済み: 運用の担当は、ログを監視の道具で集計し、決まった語でロックの行を見分ける。依頼元に確かめた(質問 Q-09)"
     kind: assumption
     confidence: blue
     asked_as: requester
