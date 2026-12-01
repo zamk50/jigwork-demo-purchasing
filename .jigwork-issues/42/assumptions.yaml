@@ -37,7 +37,7 @@ items:
     asked_as: worker
     refs: [FR-025, FR-026]
   - id: A-7
-    text: 試みの結果の型の名前を LoginSucceeded と LoginFailure(FAILED・LOCKED_NOW・WHILE_LOCKED)とし、決まった語は API の層の定数に置くとした(実装計画 T-1)
+    text: 試みの結果の型の名前を LoginSucceeded・LoginFailed・LoginLockedNow・LoginWhileLocked とし、終わる時刻を書く関数を lock_end_for_log、決まった語は API の層の定数に置くとした(実装計画 T-1。2 回目で列挙型 LoginFailure から直した)
     kind: decision
     confidence: blue
     asked_as: worker
@@ -78,3 +78,9 @@ items:
     confidence: blue
     asked_as: worker
     refs: [FR-025, FR-026]
+  - id: A-14
+    text: DB が UTC 以外の時差で時刻を返す場合は、テストの中でデータベースに ALTER DATABASE … SET timezone を掛けて確かめるとした。共通のテストの道具は変えない(実装計画 TC-09)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-026]

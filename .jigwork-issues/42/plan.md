@@ -213,58 +213,77 @@ skip_reasons: {}
 
 タスクは 2 つで、T-1 を終えてから T-2 に移る。T-1 でコードとテストを変え、T-2 で説明文を合わせる。各タスクの終わりで、テストはすべて通る。
 
-- T-1 〔ロックの行の FR(FR-025)・ロック中の行の FR(FR-026)〕〔決定 D-01・D-02〕 試みの結果の型とロックの行を足す。テスト先行で進める。
-  - 先に `backend/tests/test_i42_lock_log.py` に、テスト項目 TC-01〜TC-03・TC-05・TC-08 のテストを書く。
-  - この時点で、ロックの行が出ることを確かめるテスト(TC-01・TC-02・TC-05)が赤になることを確かめる。
-  - `backend/app/auth/service.py` に、試みの結果の型を足す。
-    - 成功は `LoginSucceeded`(frozen の dataclass)で、利用者 `user` を持つ。
-    - 失敗は列挙型 `LoginFailure` で、値は `FAILED`(失敗)・`LOCKED_NOW`(ロックした)・`WHILE_LOCKED`(ロック中)の 3 つである。
-    - `authenticate` の戻り値を `LoginSucceeded | LoginFailure` にする。
-  - `authenticate` の各道筋の戻り値を次のとおりにする。
-    - ロックの終わる時刻より前の試み(今の 123〜127 行)は `WHILE_LOCKED` を返す。
-    - 誤ったパスワードでロックの終わる時刻を入れた試み(今の 134〜135 行)は `LOCKED_NOW` を返す。
-    - ほかの失敗(形の誤り・登録なし・4 回目までの誤り・役割なし)は `FAILED` を返す。
-  - `backend/app/api/auth.py` の `login` は、`match` で 4 つの場合を分け、最後に `assert_never` を置く。
-    - 失敗はどれも、今の「ログインに失敗した」の行を出す。
-    - `LOCKED_NOW` は続けて「ログインをロックした 社員番号=…」の行を出す。
-    - `WHILE_LOCKED` は続けて「ロック中のログインを拒んだ 社員番号=…」の行を出す。
-    - 社員番号は、どの行も `_employee_no_for_log` を通す。応答は今と同じ 401 と共通の文である。
-  - 決まった語は、`backend/app/api/auth.py` の定数に置く。
+実装計画のやり直し(2 回目)の前提は次のとおりである。
+
+- 前の版(INFO)のテストと実装が、コミット 66f102a(テストだけ)と 0d6c34c(実装)に入っている。
+- T-1 は、この 2 つを土台に、テストを新しい受入基準に直してから実装を直す。前の版を戻すコミットは作らない。
+
+- T-1 〔ロックの行の FR(FR-025)・ロック中の行の FR(FR-026)〕〔決定 D-01〜D-03〕 試みの結果の型とロックの行を直す。テスト先行で進める。
+  - 直した後のロックの行は、WARNING で出て、終わる時刻を持つ。
+  - 先に `backend/tests/test_i42_lock_log.py` を、テスト項目 TC-01〜TC-03・TC-05・TC-08〜TC-10 のとおりに直す。
+  - テストだけをコミットし、ロックの行の水準と時刻を確かめるテスト(TC-01・TC-02・TC-09・TC-10)が赤になることを確かめる。
+  - `backend/app/auth/service.py` の試みの結果の型を、次の 4 つの frozen の dataclass にする。列挙型 `LoginFailure` はなくす。
+    - `LoginSucceeded`: 成功。利用者 `user` を持つ。
+    - `LoginFailed`: ふつうの失敗(形の誤り・登録なし・4 回目までの誤り・役割なし)。欄を持たない。
+    - `LoginLockedNow`: その試みでロックした。ロックの終わる時刻 `locked_until: datetime`(空を許さない)を持つ。
+    - `LoginWhileLocked`: ロック中の試み。列に保存したロックの終わる時刻 `locked_until: datetime` を持つ。
+    - `authenticate` の戻り値を、この 4 つの型の和にする。
+  - `authenticate` の道筋と戻り値の対応は、前の版と同じである。
+    - ロックした試みは、列に入れた値と同じ時刻を `LoginLockedNow` に入れる。
+    - ロック中の試みは、列の値を `LoginWhileLocked` に入れる。
+  - `backend/app/api/auth.py` に、終わる時刻を書く関数 `lock_end_for_log(locked_until: datetime) -> str` を 1 つ置く(決定 D-03)。
+    - 時差のない時刻は `ValueError` にする。
+    - UTC に直し、秒より細かい部分があれば 1 秒進めて切り捨て、なければそのままにする。
+    - `isoformat(timespec="seconds")` で書く。
+  - `backend/app/api/auth.py` の `login` は、`match` で 4 つの型を分け、最後に `assert_never` を置く。
+    - 失敗はどれも、今の「ログインに失敗した 社員番号=…」の行を INFO で出す。
+    - `LoginLockedNow` は続けて「ログインをロックした 社員番号=… 終わる時刻=…」の行を WARNING で出す。
+    - `LoginWhileLocked` は続けて「ロック中のログインを拒んだ 社員番号=… 終わる時刻=…」の行を WARNING で出す。
+    - 社員番号は、どの行も `_employee_no_for_log` を通す。終わる時刻は、どの行も `lock_end_for_log` を通す。
+    - 応答は今と同じ 401 と共通の文である。
+  - 決まった語は、`backend/app/api/auth.py` の定数に置く(前の版のまま)。
   - テストは、その定数を参照せずに、要件の文字列を直に書く。定数の書き誤りをテストで見つけるためである。
-- T-2 〔決定 D-01・D-02〕 説明文を合わせる。コードの振る舞いは変えない。
-  - `backend/app/auth/service.py` の冒頭の docstring に、試みの結果の型の項を足す。
-  - `backend/app/api/auth.py` の冒頭の docstring と `login` の docstring に、ロックの行の項を足す。
-  - `backend/app/log.py` の冒頭の docstring に、決まった語の 4 つと、方式設計の「例外とログ」への参照を足す。
+- T-2 〔決定 D-01〜D-03〕 説明文を合わせる。コードの振る舞いは変えない。
+  - `backend/app/auth/service.py` の冒頭の docstring に、試みの結果の 4 つの型の項を足す。
+  - `backend/app/api/auth.py` の冒頭の docstring と `login` の docstring に、ロックの行の水準・形と、終わる時刻の書き方の項を足す。
+  - `backend/app/log.py` の冒頭の docstring に、決まった語の 4 つ・水準と、方式設計の「例外とログ」への参照を足す。
   - この Issue の決定を指すときは「Issue 42 の決定 D-01」のように Issue の番号を添える。今ある「決定 D-01・D-02」(Issue 38 の決定)と見分けるためである。
 
 ### タスクごとの確認方法
 
 pytest のコマンドは `backend/` で流す。検索のコマンドは、リポジトリの根で流す。
 
-- T-1: `.venv/bin/pytest -p no:cacheprovider --import-mode=importlib tests/test_i42_lock_log.py` を、実装の前と後に流す。
-  - 実装の前は、`test_i42_tc01_…`・`test_i42_tc02_…`・`test_i42_tc05_…` が落ちる。ロックの行がまだ出ないためである。
-  - 実装の前も、`test_i42_tc03_…`(4 つの場合)と `test_i42_tc08_…` は通る。どちらも、ロックの行が出ないことを確かめるテストのためである。
-  - 実装の後は、同じコマンドですべて通る。
+- T-1: `.venv/bin/pytest -p no:cacheprovider --import-mode=importlib tests/test_i42_lock_log.py` を、実装を直す前と後に流す。
+  - 直す前は、`test_i42_tc01_…`・`test_i42_tc02_…`・`test_i42_tc09_…`・`test_i42_tc10_…` が落ちる。
+    - 前の版はロックの行を INFO で出し、終わる時刻を載せないためである。
+    - `test_i42_tc10_…` は、関数 `lock_end_for_log` がまだないため、読み込みの誤りで落ちる。
+  - 直す前も、`test_i42_tc03_…`(4 つの場合)・`test_i42_tc05_…`・`test_i42_tc08_…` は通る。前の版でも満たす振る舞いのためである。
+  - 直した後は、同じコマンドですべて通る。
   - 続けて `.jigwork-test.json` のテストがすべて通る。型の検査と lint は `tests/test_i38_tc19_checks.py` が流す。
 - T-2: `.jigwork-test.json` のテストがすべて通る。`jig check` が緑である。
   - `grep -n "Issue 42" backend/app/auth/service.py backend/app/api/auth.py backend/app/log.py` を流す。3 ファイルのそれぞれに、当たる行がある。
 
 ### テスト項目
 
-E2E のテストのコードは書かない。画面と API の流れは変えないためである。ログは `caplog.at_level(logging.INFO, logger="app")` で受け、ロガー `app.auth` の行だけを見る。
+E2E のテストのコードは書かない。画面と API の流れは変えないためである。ログは `caplog.at_level(logging.INFO, logger="app")` で受け、ロガー `app.auth` の行だけを見る。行の水準は、記録の `levelname` で確かめる。
 
 - TC-01 〔AC-01・AC-04〕 ロックが掛かった時の行。integration。`test_i42_tc01_fifth_failure_logs_the_lock`。
-  - 4 回誤った後、5 回目の誤りの試みで、「ログインをロックした」と `'000001'` を含む行がちょうど 1 行出る。
-  - 同じ試みで「ログインに失敗した」の行が出て、ロックの行はその後にある。「ロック中のログインを拒んだ」を含む行は出ない。
-  - 応答は 401 で、文は FR-002-AC-01 と同じである。
+  - 時計を 2026-12-02T01:00:00.4+00:00 に止め、4 回誤った後、5 回目を誤る(要件の受入基準 FR-025-AC-01 の例)。
+  - 5 回目の試みで、「ログインをロックした」と `'000001'` を含む行がちょうど 1 行、WARNING で出る。
+  - その行は `終わる時刻=2026-12-02T01:30:01+00:00` を含む。
+  - 同じ試みで「ログインに失敗した」の行が INFO で出て、ロックの行はその後にある。失敗の行は「ログインをロックした」を含まない。
+  - 「ロック中のログインを拒んだ」を含む行は出ない。応答は 401 で、文は FR-002-AC-01 と同じである。
   - 1〜4 回目の試みでは、「ログインをロックした」を含む行は出ない。
 - TC-02 〔AC-02・AC-04〕 ロック中の試みの行。integration。`test_i42_tc02_attempts_while_locked_log_the_rejection`。
-  - ロックの後、正しいパスワードと誤ったパスワードで 1 回ずつ試みる。
-  - 試みごとに、「ロック中のログインを拒んだ」と `'000001'` を含む行がちょうど 1 行と、「ログインに失敗した」の行が出る。ロック中の行は、失敗の行の後にある。
+  - TC-01 と同じ時計でロックし、時計を 1 分進めてから、正しいパスワードと誤ったパスワードで 1 回ずつ試みる。
+  - 試みごとに、「ロック中のログインを拒んだ」と `'000001'` を含む行がちょうど 1 行、WARNING で出る。
+  - その行は、ロックの行と同じ `終わる時刻=2026-12-02T01:30:01+00:00` を含む。
+  - 試みごとに「ログインに失敗した」の行が INFO で出る。ロック中の行は、失敗の行の後にある。失敗の行は「ロック中のログインを拒んだ」を含まない。
   - その 2 回の試みでは、「ログインをロックした」を含む行は出ない。応答は 401 で、文は FR-002-AC-01 と同じである。
 - TC-03 〔AC-03〕 ふつうの失敗の行。integration。`test_i42_tc03_other_failures_log_only_the_failure`。parametrize で 4 つの場合を流す。
   - 場合は、誤ったパスワード・登録のない社員番号・数字 6 桁でない社員番号・役割を持たない利用者である。
-  - どれも「ログインに失敗した」の行だけが出て、「ログインをロックした」と「ロック中のログインを拒んだ」を含む行は出ない。
+  - どれも「ログインに失敗した」の行だけが INFO で出る。
+  - 「ログインをロックした」と「ロック中のログインを拒んだ」を含む行は出ない。
 - TC-04 〔AC-04〕 応答が変わらない。integration。TC-01 と TC-02 のテストの中の 401 と文の確かめで覆う。別のテストは書かない。
 - TC-05 〔AC-05〕 パスワードと印を出さない。integration。`test_i42_tc05_lock_logs_have_no_password_or_token`。
   - 5 回誤ってロックし、ロック中に正しいパスワードで 1 回試みる。ロックの時間を過ぎた後、正しいパスワードでログインする。
@@ -272,20 +291,35 @@ E2E のテストのコードは書かない。画面と API の流れは変え�
   - ログの全体に、誤ったパスワード・正しいパスワード・応答のクッキー `session` の値が含まれない。
 - TC-06 〔AC-06〕 正本の記述。verify。FNC-001 に FR-025・FR-026 とその受入基準があり、方式設計の「例外とログ」と「ロックの区別の渡し方」に決まりがあることを読んで確かめる。
 - TC-07 〔AC-07〕 テストの全件。verify。`.jigwork-test.json` のテストがすべて通る。
-- TC-08 〔AC-08〕 ロックが終わる時刻ちょうど。integration。`test_i42_tc08_login_at_the_lock_end_logs_no_rejection`。
+- TC-08 〔AC-08〕 ロックの終わる時刻ちょうど。integration。`test_i42_tc08_login_at_the_lock_end_logs_no_rejection`。
   - ロックの終わる時刻ちょうどに、正しいパスワードでログインできる。「ロック中のログインを拒んだ」を含む行は出ない。
+- TC-09 〔AC-02〕 DB が UTC 以外の時差で時刻を返すときのロック中の行。integration。`test_i42_tc09_while_locked_line_is_utc_when_db_timezone_differs`。
+  - テストのデータベースに `ALTER DATABASE … SET timezone = 'Asia/Tokyo'` を掛けてから、アプリを作る(設計のレビューの反証の推奨)。
+  - TC-01 と同じ時計でロックし、ロック中に 1 回試みる。
+  - ロック中の行は `終わる時刻=2026-12-02T01:30:01+00:00` を含み、`+09:00` を含まない。
+- TC-10 〔AC-01・AC-02〕 終わる時刻を書く関数。unit。`test_i42_tc10_lock_end_for_log`。parametrize で場合を流す。
+  - 端数なし: `01:30:00+00:00` の時刻は `2026-12-02T01:30:00+00:00` になる(1 秒足さない)。
+  - 端数 0.000001 秒・0.4 秒・0.999999 秒: どれも `2026-12-02T01:30:01+00:00` になる。
+  - 23:59:59.5 の時刻は、日をまたいで翌日の `00:00:00+00:00` になる。
+  - 時差 +09:00 の `10:30:00.4` は `2026-12-02T01:30:01+00:00` になる。
+  - 時差のない時刻は `ValueError` になる(別の関数 `test_i42_tc10_lock_end_for_log_rejects_naive_time`)。
 
-行の順(決定 D-02)は、TC-01 と TC-02 で確かめる。
+行の順(決定 D-02)は、ロックが掛かった時の行のテスト項目(TC-01)とロック中の試みの行のテスト項目(TC-02)で確かめる。
 
 テストの道具は次のとおりである。
 
 - 時刻は、テストで進める時計 `tests.clock.ManualClock` で動かす。
 - ロックの時間は、実装の定数 `LOCK_DURATION` を参照する。
 - 役割を持たない利用者は、テストの中で役割の行を消して作る。`test_i38_tc04_no_role_count.py` と同じ作り方である。
+- DB の時差は、テストの中でデータベースに `ALTER DATABASE` を掛けて変える。共通の道具(`tests/conftest.py`)は変えない。
 
 テストの名前は、書式 `iN_tcNN`(`test_i42_tc01_…`)を使う。
 
-既にあるテストは変えない。このため、節「テストの変更の予定」は置かない。`test_login_log_redaction.py` と `test_auth_session.py` の「ログインに失敗した」の行の確かめは、今のまま通る。
+`test_login_log_redaction.py` と `test_auth_session.py` の「ログインに失敗した」の行の確かめは、今のまま通る。
+
+### テストの変更の予定
+
+- `backend/tests/test_i42_lock_log.py`: 赤の後の変更 — 要件定義の 2 回目の受入基準(WARNING・終わる時刻)に合わせて直す
 
 ### 実装の担い手
 
@@ -293,9 +327,10 @@ E2E のテストのコードは書かない。画面と API の流れは変え�
 
 ### 要件と設計とのつながり
 
-- T-1(試みの結果の型とロックの行): FR-025・FR-026(`docs/requirements/functions/FNC-001.md`)。方式設計 `docs/internal/architecture.md` の「例外とログ」と「ロックの区別の渡し方」。決定 D-01・D-02。
-- T-2(説明文を合わせる): 決定 D-01・D-02。方式設計の同じ 2 つの項。
-- ロックが掛かった時の行(TC-01)は FR-025 を、ロック中の試みの行(TC-02)とロックが終わる時刻ちょうど(TC-08)は FR-026 を確かめる。
+- T-1(試みの結果の型とロックの行): FR-025・FR-026(`docs/requirements/functions/FNC-001.md`)。方式設計 `docs/internal/architecture.md` の「例外とログ」と「ロックの区別の渡し方」。決定 D-01〜D-03。
+- T-2(説明文を合わせる): 決定 D-01〜D-03。方式設計の同じ 2 つの項。
+- ロックが掛かった時の行(TC-01)は FR-025 を、ロック中の試みの行(TC-02)とロックの終わる時刻ちょうど(TC-08)は FR-026 を確かめる。
+- DB の時差(TC-09)は FR-026-AC-01 の時刻の書き方を、終わる時刻を書く関数(TC-10)は FR-025 の時刻の書き方と決定 D-03 を確かめる。
 - ふつうの失敗の行(TC-03)は FR-026-AC-02 を、パスワードと印を出さない(TC-05)は FR-025-AC-02 を確かめる。
 - 応答が変わらない(TC-04)は FR-025-AC-01・FR-026-AC-01 の応答の部分と FR-002 を確かめる。
 
