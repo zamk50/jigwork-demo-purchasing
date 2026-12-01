@@ -8,7 +8,7 @@
 """
 
 import logging
-from typing import Annotated
+from typing import Annotated, assert_never
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -18,6 +18,8 @@ from app.api.deps import CurrentClock, CurrentPasswordHasher, CurrentSettings, D
 from app.api.errors import VALIDATION_ERROR_RESPONSES, ErrorResponse
 from app.auth.service import (
     LOGIN_FAILED_MESSAGE,
+    LoginFailure,
+    LoginSucceeded,
     LoginUser,
     authenticate,
     delete_expired_sessions,
@@ -36,6 +38,12 @@ logger = logging.getLogger("app.auth")
 SESSION_COOKIE = "session"
 LOGIN_REQUIRED_MESSAGE = "ログインしてください"
 JSON_REQUIRED_MESSAGE = "JSON(Content-Type: application/json)で送ってください"
+
+# ログインの行の決まった語(方式設計の「例外とログ」。FR-025・FR-026)
+LOGIN_FAILED_LOG = "ログインに失敗した"
+LOGIN_SUCCEEDED_LOG = "ログインに成功した"
+LOGIN_LOCKED_NOW_LOG = "ログインをロックした"
+LOGIN_WHILE_LOCKED_LOG = "ロック中のログインを拒んだ"
 
 router = APIRouter(prefix="/api", responses=VALIDATION_ERROR_RESPONSES)
 
@@ -133,16 +141,28 @@ def login(
     """
     now = clock.now()
     delete_expired_sessions(db, now)
-    user = authenticate(db, hasher, dummy_password_hash, body.employee_no, body.password, now)
-    if user is None:
-        logger.info("ログインに失敗した 社員番号=%s", _employee_no_for_log(body.employee_no))
-        return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
-
-    token = new_token()
-    start_session(db, user, hash_token(settings.session_secret.get_secret_value(), token), now)
-    _set_session_cookie(response, settings, token)
-    logger.info("ログインに成功した 社員番号=%s", _employee_no_for_log(body.employee_no))
-    return _me(load_login_user(db, user))
+    result = authenticate(db, hasher, dummy_password_hash, body.employee_no, body.password, now)
+    employee_no_for_log = _employee_no_for_log(body.employee_no)
+    match result:
+        case LoginSucceeded(user=user):
+            token = new_token()
+            start_session(db, user, hash_token(settings.session_secret.get_secret_value(), token), now)
+            _set_session_cookie(response, settings, token)
+            logger.info("%s 社員番号=%s", LOGIN_SUCCEEDED_LOG, employee_no_for_log)
+            return _me(load_login_user(db, user))
+        case LoginFailure.FAILED:
+            logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
+            return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
+        case LoginFailure.LOCKED_NOW:
+            logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
+            logger.info("%s 社員番号=%s", LOGIN_LOCKED_NOW_LOG, employee_no_for_log)
+            return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
+        case LoginFailure.WHILE_LOCKED:
+            logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
+            logger.info("%s 社員番号=%s", LOGIN_WHILE_LOCKED_LOG, employee_no_for_log)
+            return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
+        case _:
+            assert_never(result)
 
 
 @router.post(

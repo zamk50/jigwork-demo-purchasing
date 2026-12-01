@@ -21,6 +21,7 @@ import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import Enum
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -66,6 +67,24 @@ class LoginUser:
     roles: tuple[RoleInfo, ...]
 
 
+@dataclass(frozen=True)
+class LoginSucceeded:
+    """ログインの試みの成功。利用者を持つのは成功だけである。"""
+
+    user: User
+
+
+class LoginFailure(Enum):
+    """ログインの試みの失敗の区別(FR-025・FR-026)。"""
+
+    FAILED = "failed"
+    """ふつうの失敗(形の誤り・登録なし・4 回目までの誤り・役割なし)。"""
+    LOCKED_NOW = "locked_now"
+    """誤ったパスワードで、その試みでロックした。"""
+    WHILE_LOCKED = "while_locked"
+    """ロック中の試み。"""
+
+
 def new_token() -> str:
     """ログインの状態の印を作る。クッキーに入れられる文字だけで、32 バイトの乱数を表す。"""
     return secrets.token_urlsafe(TOKEN_BYTES)
@@ -105,26 +124,26 @@ def authenticate(
     employee_no: str,
     password: str,
     now: datetime,
-) -> User | None:
-    """社員番号とパスワードが合い、ロック中でなく、役割を持つ利用者なら返す。そうでなければ None を返す。
+) -> LoginSucceeded | LoginFailure:
+    """社員番号とパスワードが合い、ロック中でなく、役割を持つ利用者なら成功を返す。そうでなければ失敗の区別を返す。
 
     どの道筋でも照合を 1 回だけ行う(決定 D-09)。誤った回数とロックの列は、利用者の行を押さえてから変える(決定 D-08)。
     照合に通ったハッシュが今の強さより弱ければ、今の強さで作り直す。
     """
     if not is_well_formed_employee_no(employee_no):
         _password_matches(hasher, dummy_password_hash, password)
-        return None
+        return LoginFailure.FAILED
 
     user = session.scalar(select(User).where(User.employee_no == employee_no).with_for_update())
     if user is None:
         _password_matches(hasher, dummy_password_hash, password)
-        return None
+        return LoginFailure.FAILED
 
     if user.locked_until is not None:
         if now < user.locked_until:
             # ロック中は正誤によらず数えず、ロックも延ばさない(FR-020)
             _password_matches(hasher, dummy_password_hash, password)
-            return None
+            return LoginFailure.WHILE_LOCKED
         # ロックが終わった最初の試みで、回数を 0 に戻してから数える(FR-004)
         user.failed_login_count = 0
         user.locked_until = None
@@ -133,16 +152,17 @@ def authenticate(
         user.failed_login_count += 1
         if user.failed_login_count >= MAX_FAILED_LOGINS:
             user.locked_until = now + LOCK_DURATION
-        return None
+            return LoginFailure.LOCKED_NOW
+        return LoginFailure.FAILED
 
     if not _has_roles(session, user):
         # 役割を持たない利用者はログインできない(FR-023)。ログインの成功ではないので回数は変えない
-        return None
+        return LoginFailure.FAILED
 
     user.failed_login_count = 0
     if hasher.check_needs_rehash(user.password_hash):
         user.password_hash = hasher.hash(password)
-    return user
+    return LoginSucceeded(user)
 
 
 def _is_expired(login_session: LoginSession, now: datetime) -> bool:
