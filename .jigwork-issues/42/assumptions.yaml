@@ -19,9 +19,9 @@ items:
     asked_as: worker
     refs: [FR-026]
   - id: A-4
-    text: 運用の担当は、決まった語の文字列の検索でロックの行を見つける(仮定のまま)
+    text: "運用の担当は、決まった語の文字列の検索でロックの行を見つける(仮定のまま)。済み: 依頼元に確かめ、監視の道具で集計すると分かった(質問 Q-09)"
     kind: assumption
-    confidence: yellow
+    confidence: blue
     asked_as: requester
     refs: [FR-025, FR-026]
   - id: A-5
