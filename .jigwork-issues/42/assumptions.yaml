@@ -54,3 +54,15 @@ items:
     confidence: blue
     asked_as: worker
     refs: [FR-025, FR-026]
+  - id: A-10
+    text: ロックした・ロック中の試みの結果に、利用者の表の列に保存したロックの終わる時刻を持たせ、API の層はそれでログの行を書くとした(決定 D-01 の 2 回目)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-11
+    text: 終わる時刻の秒の切り上げは、ログの行を書く API の層の 1 つの関数だけで行い、保存する終わる時刻は切り上げないとした(決定 D-03。質問 Q-13 の答えに沿う)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
