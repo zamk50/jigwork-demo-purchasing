@@ -21,7 +21,6 @@ import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from enum import Enum
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -74,15 +73,27 @@ class LoginSucceeded:
     user: User
 
 
-class LoginFailure(Enum):
-    """ログインの試みの失敗の区別(FR-025・FR-026)。"""
-
-    FAILED = "failed"
+@dataclass(frozen=True)
+class LoginFailed:
     """ふつうの失敗(形の誤り・登録なし・4 回目までの誤り・役割なし)。"""
-    LOCKED_NOW = "locked_now"
-    """誤ったパスワードで、その試みでロックした。"""
-    WHILE_LOCKED = "while_locked"
-    """ロック中の試み。"""
+
+
+@dataclass(frozen=True)
+class LoginLockedNow:
+    """誤ったパスワードで、その試みでロックした(FR-025)。locked_until は列に入れたロックの終わる時刻。"""
+
+    locked_until: datetime
+
+
+@dataclass(frozen=True)
+class LoginWhileLocked:
+    """ロック中の試み(FR-026)。locked_until は列に保存したロックの終わる時刻。"""
+
+    locked_until: datetime
+
+
+type LoginResult = LoginSucceeded | LoginFailed | LoginLockedNow | LoginWhileLocked
+"""ログインの試みの結果。利用者を持つのは成功だけである。"""
 
 
 def new_token() -> str:
@@ -124,26 +135,26 @@ def authenticate(
     employee_no: str,
     password: str,
     now: datetime,
-) -> LoginSucceeded | LoginFailure:
-    """社員番号とパスワードが合い、ロック中でなく、役割を持つ利用者なら成功を返す。そうでなければ失敗の区別を返す。
+) -> LoginResult:
+    """社員番号とパスワードが合い、ロック中でなく、役割を持つ利用者なら成功を返す。そうでなければ失敗の結果を返す。
 
     どの道筋でも照合を 1 回だけ行う(決定 D-09)。誤った回数とロックの列は、利用者の行を押さえてから変える(決定 D-08)。
     照合に通ったハッシュが今の強さより弱ければ、今の強さで作り直す。
     """
     if not is_well_formed_employee_no(employee_no):
         _password_matches(hasher, dummy_password_hash, password)
-        return LoginFailure.FAILED
+        return LoginFailed()
 
     user = session.scalar(select(User).where(User.employee_no == employee_no).with_for_update())
     if user is None:
         _password_matches(hasher, dummy_password_hash, password)
-        return LoginFailure.FAILED
+        return LoginFailed()
 
     if user.locked_until is not None:
         if now < user.locked_until:
             # ロック中は正誤によらず数えず、ロックも延ばさない(FR-020)
             _password_matches(hasher, dummy_password_hash, password)
-            return LoginFailure.WHILE_LOCKED
+            return LoginWhileLocked(locked_until=user.locked_until)
         # ロックが終わった最初の試みで、回数を 0 に戻してから数える(FR-004)
         user.failed_login_count = 0
         user.locked_until = None
@@ -151,13 +162,14 @@ def authenticate(
     if not _password_matches(hasher, user.password_hash, password):
         user.failed_login_count += 1
         if user.failed_login_count >= MAX_FAILED_LOGINS:
-            user.locked_until = now + LOCK_DURATION
-            return LoginFailure.LOCKED_NOW
-        return LoginFailure.FAILED
+            locked_until = now + LOCK_DURATION
+            user.locked_until = locked_until
+            return LoginLockedNow(locked_until=locked_until)
+        return LoginFailed()
 
     if not _has_roles(session, user):
         # 役割を持たない利用者はログインできない(FR-023)。ログインの成功ではないので回数は変えない
-        return LoginFailure.FAILED
+        return LoginFailed()
 
     user.failed_login_count = 0
     if hasher.check_needs_rehash(user.password_hash):

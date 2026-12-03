@@ -8,6 +8,7 @@
 """
 
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, assert_never
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
@@ -18,9 +19,11 @@ from app.api.deps import CurrentClock, CurrentPasswordHasher, CurrentSettings, D
 from app.api.errors import VALIDATION_ERROR_RESPONSES, ErrorResponse
 from app.auth.service import (
     LOGIN_FAILED_MESSAGE,
-    LoginFailure,
+    LoginFailed,
+    LoginLockedNow,
     LoginSucceeded,
     LoginUser,
+    LoginWhileLocked,
     authenticate,
     delete_expired_sessions,
     end_session,
@@ -115,6 +118,19 @@ def _employee_no_for_log(employee_no: str) -> str:
     return repr(employee_no) if is_well_formed_employee_no(employee_no) else "形の誤り"
 
 
+def lock_end_for_log(locked_until: datetime) -> str:
+    """ログに書くロックの終わる時刻。UTC に直し、秒より細かい部分を切り上げ、ISO 8601 の時差つきで秒まで書く。
+
+    秒より細かい部分がなければ、そのまま書く。時差のない時刻は ValueError にする。
+    """
+    if locked_until.tzinfo is None or locked_until.utcoffset() is None:
+        raise ValueError("ロックの終わる時刻は時差つきで渡す")
+    utc = locked_until.astimezone(UTC)
+    if utc.microsecond:
+        utc = utc.replace(microsecond=0) + timedelta(seconds=1)
+    return utc.isoformat(timespec="seconds")
+
+
 def _set_session_cookie(response: Response, settings: AppSettings, token: str) -> None:
     response.set_cookie(SESSION_COOKIE, token, path="/", httponly=True, samesite="lax", secure=settings.cookie_secure)
 
@@ -150,16 +166,26 @@ def login(
             _set_session_cookie(response, settings, token)
             logger.info("%s 社員番号=%s", LOGIN_SUCCEEDED_LOG, employee_no_for_log)
             return _me(load_login_user(db, user))
-        case LoginFailure.FAILED:
+        case LoginFailed():
             logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
             return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
-        case LoginFailure.LOCKED_NOW:
+        case LoginLockedNow(locked_until=locked_until):
             logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
-            logger.info("%s 社員番号=%s", LOGIN_LOCKED_NOW_LOG, employee_no_for_log)
+            logger.warning(
+                "%s 社員番号=%s 終わる時刻=%s",
+                LOGIN_LOCKED_NOW_LOG,
+                employee_no_for_log,
+                lock_end_for_log(locked_until),
+            )
             return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
-        case LoginFailure.WHILE_LOCKED:
+        case LoginWhileLocked(locked_until=locked_until):
             logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
-            logger.info("%s 社員番号=%s", LOGIN_WHILE_LOCKED_LOG, employee_no_for_log)
+            logger.warning(
+                "%s 社員番号=%s 終わる時刻=%s",
+                LOGIN_WHILE_LOCKED_LOG,
+                employee_no_for_log,
+                lock_end_for_log(locked_until),
+            )
             return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
         case _:
             assert_never(result)
