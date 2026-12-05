@@ -1,0 +1,86 @@
+version: 1
+items:
+  - id: A-1
+    text: "ロックが掛かった時の決まった語を「ログインをロックした」、ロック中の試みの語を「ロック中のログインを拒んだ」とした。済み: 依頼元に確かめた(質問 Q-08)"
+    kind: decision
+    confidence: blue
+    asked_as: requester
+    refs: [FR-025, FR-026]
+  - id: A-2
+    text: 用語集に「ログ」を足し、「運用の担当」は用語にせず、ログの定義の中で使った
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [TRM-014]
+  - id: A-3
+    text: ロックが終わる時刻ちょうどの試みは、ロック中の行を出さないとした(今の例外と境界のとおり)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-026]
+  - id: A-4
+    text: "済み: 運用の担当は、ログを監視の道具で集計し、決まった語でロックの行を見分ける。依頼元に確かめた(質問 Q-09)"
+    kind: assumption
+    confidence: blue
+    asked_as: requester
+    refs: [FR-025, FR-026]
+  - id: A-5
+    text: ロックの区別は authenticate が試みの結果を 1 つの型で返して渡し(利用者を持つのは成功だけ)、ログは API の層だけが出すとした(決定 D-01)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-6
+    text: ロックの行は、同じ試みの「ログインに失敗した」の行の後に出すとした(決定 D-02)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-7
+    text: 試みの結果の型の名前を LoginSucceeded・LoginFailed・LoginLockedNow・LoginWhileLocked とし、終わる時刻を書く関数を lock_end_for_log、決まった語は API の層の定数に置くとした(実装計画 T-1。2 回目で列挙型 LoginFailure から直した)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-8
+    text: 計画の受入基準に「ロックが終わる時刻ちょうど」(AC-08)を足した。要件の受入基準 FR-026-AC-03 の写しである(実装計画のレビューの推奨)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-026]
+  - id: A-9
+    text: ロックの行と「ログインに失敗した」の行の順は、テスト項目 TC-01 と TC-02 で確かめるとした(決定 D-02 の持ち越し)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-10
+    text: ロックした・ロック中の試みの結果に、利用者の表の列に保存したロックの終わる時刻を持たせ、API の層はそれでログの行を書くとした(決定 D-01 の 2 回目)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-11
+    text: 終わる時刻の秒の切り上げは、ログの行を書く API の層の 1 つの関数だけで行い、保存する終わる時刻は切り上げないとした(決定 D-03。質問 Q-13 の答えに沿う)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-12
+    text: 秒より細かい部分がない終わる時刻は、1 秒足さずにそのまま書くとした。切り上げの意味どおりで、依頼元には別に聞いていない(決定 D-03。設計のレビューの推奨)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-13
+    text: ロックした・ロック中の結果は、空を許さない時刻を持つ別々の型にし、時刻を書く関数は時差のない時刻を例外にするとした(決定 D-01・D-03。設計のレビューの反証)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-025, FR-026]
+  - id: A-14
+    text: DB が UTC 以外の時差で時刻を返す場合は、テストの中でデータベースに ALTER DATABASE … SET timezone を掛けて確かめるとした。共通のテストの道具は変えない(実装計画 TC-09)
+    kind: decision
+    confidence: blue
+    asked_as: worker
+    refs: [FR-026]

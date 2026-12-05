@@ -5,10 +5,15 @@
 - 401 などの想定した誤りは、例外にせず応答として返す(要求ごとのトランザクションで、その前の書き込みを確定するため)。
 - ログには、数字 6 桁の形の社員番号だけを書く。形の誤りは値を出さず「形の誤り」とだけ書く
   (社員番号の欄にパスワードを入れて呼ばれても、ログに残さないため)。
+- ロックの行(FR-025・FR-026。Issue 42 の決定 D-02): 「<決まった語> 社員番号=<社員番号> 終わる時刻=<時刻>」の形で、
+  水準は WARNING である。同じ試みの「ログインに失敗した」の行(INFO)の後に出す。
+- 終わる時刻は lock_end_for_log で書く(Issue 42 の決定 D-03)。UTC に直し、秒より細かい部分を切り上げ、
+  ISO 8601 の時差つきで秒まで書く。保存するロックの終わる時刻は切り上げない。
 """
 
 import logging
-from typing import Annotated
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, assert_never
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -18,7 +23,11 @@ from app.api.deps import CurrentClock, CurrentPasswordHasher, CurrentSettings, D
 from app.api.errors import VALIDATION_ERROR_RESPONSES, ErrorResponse
 from app.auth.service import (
     LOGIN_FAILED_MESSAGE,
+    LoginFailed,
+    LoginLockedNow,
+    LoginSucceeded,
     LoginUser,
+    LoginWhileLocked,
     authenticate,
     delete_expired_sessions,
     end_session,
@@ -36,6 +45,12 @@ logger = logging.getLogger("app.auth")
 SESSION_COOKIE = "session"
 LOGIN_REQUIRED_MESSAGE = "ログインしてください"
 JSON_REQUIRED_MESSAGE = "JSON(Content-Type: application/json)で送ってください"
+
+# ログインの行の決まった語(方式設計の「例外とログ」。FR-025・FR-026)
+LOGIN_FAILED_LOG = "ログインに失敗した"
+LOGIN_SUCCEEDED_LOG = "ログインに成功した"
+LOGIN_LOCKED_NOW_LOG = "ログインをロックした"
+LOGIN_WHILE_LOCKED_LOG = "ロック中のログインを拒んだ"
 
 router = APIRouter(prefix="/api", responses=VALIDATION_ERROR_RESPONSES)
 
@@ -107,6 +122,19 @@ def _employee_no_for_log(employee_no: str) -> str:
     return repr(employee_no) if is_well_formed_employee_no(employee_no) else "形の誤り"
 
 
+def lock_end_for_log(locked_until: datetime) -> str:
+    """ログに書くロックの終わる時刻。UTC に直し、秒より細かい部分を切り上げ、ISO 8601 の時差つきで秒まで書く。
+
+    秒より細かい部分がなければ、そのまま書く。時差のない時刻は ValueError にする。
+    """
+    if locked_until.tzinfo is None or locked_until.utcoffset() is None:
+        raise ValueError("ロックの終わる時刻は時差つきで渡す")
+    utc = locked_until.astimezone(UTC)
+    if utc.microsecond:
+        utc = utc.replace(microsecond=0) + timedelta(seconds=1)
+    return utc.isoformat(timespec="seconds")
+
+
 def _set_session_cookie(response: Response, settings: AppSettings, token: str) -> None:
     response.set_cookie(SESSION_COOKIE, token, path="/", httponly=True, samesite="lax", secure=settings.cookie_secure)
 
@@ -130,19 +158,46 @@ def login(
 
     失敗(登録のない社員番号・数字 6 桁でない社員番号・誤ったパスワード・ロック中・役割なし)は、
     どれも 401 と共通の文で返す。誤った回数とロックの書き込みは、401 を返しても確定する。
+
+    試みの結果の 4 つの型を match で残さず分ける(Issue 42 の決定 D-01)。
+    失敗はどれも「ログインに失敗した」の行を INFO で出す。
+    その試みでロックしたときは「ログインをロックした」、ロック中の試みは「ロック中のログインを拒んだ」の行を、
+    続けて WARNING で出す。ロックの行は終わる時刻を持つ(Issue 42 の決定 D-02・D-03)。
     """
     now = clock.now()
     delete_expired_sessions(db, now)
-    user = authenticate(db, hasher, dummy_password_hash, body.employee_no, body.password, now)
-    if user is None:
-        logger.info("ログインに失敗した 社員番号=%s", _employee_no_for_log(body.employee_no))
-        return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
-
-    token = new_token()
-    start_session(db, user, hash_token(settings.session_secret.get_secret_value(), token), now)
-    _set_session_cookie(response, settings, token)
-    logger.info("ログインに成功した 社員番号=%s", _employee_no_for_log(body.employee_no))
-    return _me(load_login_user(db, user))
+    result = authenticate(db, hasher, dummy_password_hash, body.employee_no, body.password, now)
+    employee_no_for_log = _employee_no_for_log(body.employee_no)
+    match result:
+        case LoginSucceeded(user=user):
+            token = new_token()
+            start_session(db, user, hash_token(settings.session_secret.get_secret_value(), token), now)
+            _set_session_cookie(response, settings, token)
+            logger.info("%s 社員番号=%s", LOGIN_SUCCEEDED_LOG, employee_no_for_log)
+            return _me(load_login_user(db, user))
+        case LoginFailed():
+            logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
+            return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
+        case LoginLockedNow(locked_until=locked_until):
+            logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
+            logger.warning(
+                "%s 社員番号=%s 終わる時刻=%s",
+                LOGIN_LOCKED_NOW_LOG,
+                employee_no_for_log,
+                lock_end_for_log(locked_until),
+            )
+            return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
+        case LoginWhileLocked(locked_until=locked_until):
+            logger.info("%s 社員番号=%s", LOGIN_FAILED_LOG, employee_no_for_log)
+            logger.warning(
+                "%s 社員番号=%s 終わる時刻=%s",
+                LOGIN_WHILE_LOCKED_LOG,
+                employee_no_for_log,
+                lock_end_for_log(locked_until),
+            )
+            return _error(status.HTTP_401_UNAUTHORIZED, LOGIN_FAILED_MESSAGE)
+        case _:
+            assert_never(result)
 
 
 @router.post(

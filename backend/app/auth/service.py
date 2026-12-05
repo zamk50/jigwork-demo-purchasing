@@ -10,6 +10,10 @@
   - 続けて 5 回誤ると、ロックの終わる時刻を今から 30 分後にする。
   - ロック中の試みは、正誤によらず列を変えない。
   - ロックの終わる時刻以後の最初の試みで、回数を 0 に戻してから数える。成功したときも 0 に戻す。
+- 試みの結果(FR-025・FR-026。Issue 42 の決定 D-01): authenticate は 4 つの型の和 LoginResult を返す。
+  - LoginSucceeded(成功)・LoginFailed(ふつうの失敗)・LoginLockedNow(その試みでロックした)・
+    LoginWhileLocked(ロック中の試み)。利用者を持つのは成功だけである。
+  - ロックの 2 つの型は、列に保存したロックの終わる時刻を持つ。ログの行は API の層だけが出し、業務の層は出さない。
 - ログインの状態: 印ごとに 1 行を持つ。表に入れるのは印そのものではなく、鍵つきのハッシュ(HMAC-SHA256)である。
   - 最後の操作から 30 分を超えるか、ログインから 8 時間を超えると切れる(FR-005・FR-006)。
   - 切れた行は、引いた時に消す。ログインのたびに、表の中の切れた行をまとめて消す。
@@ -66,6 +70,36 @@ class LoginUser:
     roles: tuple[RoleInfo, ...]
 
 
+@dataclass(frozen=True)
+class LoginSucceeded:
+    """ログインの試みの成功。利用者を持つのは成功だけである。"""
+
+    user: User
+
+
+@dataclass(frozen=True)
+class LoginFailed:
+    """ふつうの失敗(形の誤り・登録なし・4 回目までの誤り・役割なし)。"""
+
+
+@dataclass(frozen=True)
+class LoginLockedNow:
+    """誤ったパスワードで、その試みでロックした(FR-025)。locked_until は列に入れたロックの終わる時刻。"""
+
+    locked_until: datetime
+
+
+@dataclass(frozen=True)
+class LoginWhileLocked:
+    """ロック中の試み(FR-026)。locked_until は列に保存したロックの終わる時刻。"""
+
+    locked_until: datetime
+
+
+type LoginResult = LoginSucceeded | LoginFailed | LoginLockedNow | LoginWhileLocked
+"""ログインの試みの結果。利用者を持つのは成功だけである。"""
+
+
 def new_token() -> str:
     """ログインの状態の印を作る。クッキーに入れられる文字だけで、32 バイトの乱数を表す。"""
     return secrets.token_urlsafe(TOKEN_BYTES)
@@ -105,26 +139,26 @@ def authenticate(
     employee_no: str,
     password: str,
     now: datetime,
-) -> User | None:
-    """社員番号とパスワードが合い、ロック中でなく、役割を持つ利用者なら返す。そうでなければ None を返す。
+) -> LoginResult:
+    """社員番号とパスワードが合い、ロック中でなく、役割を持つ利用者なら成功を返す。そうでなければ失敗の結果を返す。
 
     どの道筋でも照合を 1 回だけ行う(決定 D-09)。誤った回数とロックの列は、利用者の行を押さえてから変える(決定 D-08)。
     照合に通ったハッシュが今の強さより弱ければ、今の強さで作り直す。
     """
     if not is_well_formed_employee_no(employee_no):
         _password_matches(hasher, dummy_password_hash, password)
-        return None
+        return LoginFailed()
 
     user = session.scalar(select(User).where(User.employee_no == employee_no).with_for_update())
     if user is None:
         _password_matches(hasher, dummy_password_hash, password)
-        return None
+        return LoginFailed()
 
     if user.locked_until is not None:
         if now < user.locked_until:
             # ロック中は正誤によらず数えず、ロックも延ばさない(FR-020)
             _password_matches(hasher, dummy_password_hash, password)
-            return None
+            return LoginWhileLocked(locked_until=user.locked_until)
         # ロックが終わった最初の試みで、回数を 0 に戻してから数える(FR-004)
         user.failed_login_count = 0
         user.locked_until = None
@@ -132,17 +166,19 @@ def authenticate(
     if not _password_matches(hasher, user.password_hash, password):
         user.failed_login_count += 1
         if user.failed_login_count >= MAX_FAILED_LOGINS:
-            user.locked_until = now + LOCK_DURATION
-        return None
+            locked_until = now + LOCK_DURATION
+            user.locked_until = locked_until
+            return LoginLockedNow(locked_until=locked_until)
+        return LoginFailed()
 
     if not _has_roles(session, user):
         # 役割を持たない利用者はログインできない(FR-023)。ログインの成功ではないので回数は変えない
-        return None
+        return LoginFailed()
 
     user.failed_login_count = 0
     if hasher.check_needs_rehash(user.password_hash):
         user.password_hash = hasher.hash(password)
-    return user
+    return LoginSucceeded(user)
 
 
 def _is_expired(login_session: LoginSession, now: datetime) -> bool:
